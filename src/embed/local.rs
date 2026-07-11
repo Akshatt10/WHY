@@ -16,6 +16,7 @@ impl LocalEmbeddingProvider {
     /// across repos (never inside the repo itself).
     pub fn new() -> Result<Self> {
         let cache_dir = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE")) // Windows
             .map(|h| std::path::PathBuf::from(h).join(".cache").join("why").join("models"))
             .unwrap_or_else(|| std::path::PathBuf::from(".fastembed_cache"));
 

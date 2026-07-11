@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "Capture and retrieve engineering intent from your git history"
 license = "MIT"
+repository = "https://github.com/Akshatt10/WHY"
+homepage = "https://github.com/Akshatt10/WHY"
 
 [[bin]]
 name = "why"
@@ -53,3 +55,8 @@ predicates = "3"
 opt-level = 3
 lto = true
 strip = true
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
