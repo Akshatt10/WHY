@@ -112,21 +112,88 @@ cargo install --path .
    commit message, and prints ranked matches with hashes, dates, files, and a
    confidence score. Nothing is ever fabricated: answers are citations.
 
-## LLM synthesis (optional)
+## Using an LLM with `why` (optional)
 
-By default answers are ranked raw matches. Configure an LLM for synthesized
-prose answers — the prompt hard-forbids outside knowledge, requires commit
-citations, and must reply "Not enough recorded context" rather than guess:
+Out of the box, `why ask` returns **ranked raw matches** — real commits with
+relevance scores. Fully useful, fully offline. Adding an LLM upgrades that
+list into a **written answer with citations**:
 
-```bash
-why config llm_provider ollama      # local — also enables smarter reason drafts
-why config llm_provider anthropic   # + export ANTHROPIC_API_KEY=...
-why config llm_provider openai      # + export OPENAI_API_KEY=...
+```
+# without an LLM                          # with an LLM
+  Matches                                   Answer
+  #1 7c73fad (57%) trigger time             The n8n trigger time was moved to
+     changed to 10:30 PM                    10:30 PM on 2026-04-06 [7c73fad].
+  #2 ...                                    A validation node was added later
+                                            to confirm real sends [40c58e0].
 ```
 
-Reason *drafting* at commit time only uses a cloud LLM if you explicitly set
-`why config draft_use_cloud_llm true` — by default only local ollama drafts,
-because drafting sends commit metadata on every commit.
+The LLM is sandboxed: it only sees your retrieved commits, must cite hashes,
+and is instructed to reply *"Not enough recorded context"* rather than guess.
+It cannot invent history.
+
+### Setup — two halves
+
+**Half 1 — pick a provider (stored per repo):**
+
+| Provider | Command | Cost | Notes |
+|----------|---------|------|-------|
+| Ollama | `why config llm_provider ollama` | Free | 100% local & private. `brew install ollama && ollama pull llama3.1` first. Also unlocks smarter commit-time drafts. |
+| OpenAI | `why config llm_provider openai` | ~fractions of a cent per question | Needs an API key |
+| Anthropic | `why config llm_provider anthropic` | ~1–2¢ per question | Needs an API key |
+
+**Half 2 — the API key goes in your shell, NOT in the project:**
+
+```bash
+# zsh (macOS default) — one time, works for every repo on your machine
+echo 'export OPENAI_API_KEY=sk-...' >> ~/.zshrc      # or ANTHROPIC_API_KEY
+source ~/.zshrc
+```
+
+Things that deliberately **don't** work:
+- ❌ `why config openai_api_key ...` — keys are never written to disk by `why`
+- ❌ putting the key in the project's `.env` — `why` doesn't read `.env` files
+- ⚠️ if a key ever leaves your machine (pasted in a chat, committed, screenshotted),
+  revoke it and make a new one
+
+**Verify** with `why status`:
+
+```
+→ LLM provider: openai                    ✅ both halves wired, synthesis on
+→ LLM provider: none (raw matches only)   ❌ key missing from environment
+```
+
+### The confidence gate
+
+`why` refuses to run the LLM on weak evidence: if retrieval confidence is
+below `confidence_threshold` (default `0.3`), you get raw matches with the
+note *"LLM synthesis available but confidence too low."* On a fresh store
+with no recorded reasons, scores run low — lower the gate while your memory
+grows:
+
+```bash
+why config confidence_threshold 0.2
+```
+
+Scores rise naturally as you record reasons: a stored *"moved trigger to
+10:30 PM because recruiters read email at night"* matches intent-questions
+far better than any commit message.
+
+### Asking good questions
+
+`why` answers questions about **change and intent** — not "explain this
+project" (that's an AI IDE's job):
+
+- ✅ `why ask "why did the trigger time change?"`
+- ✅ `why ask "when was retry logic added and why?"`
+- ❌ `why ask "what is this repo?"` — nothing in history matches a question
+  like this; expect low scores
+
+### Privacy note on drafting
+
+Commit-time reason *drafting* only uses a cloud LLM if you explicitly opt in
+(`why config draft_use_cloud_llm true`) — otherwise only local Ollama drafts,
+because drafting would send commit metadata on every commit. `why ask`
+synthesis sends retrieved commit context only when you invoke it.
 
 ## Configuration
 
