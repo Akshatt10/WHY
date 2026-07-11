@@ -13,7 +13,7 @@ leaves your machine unless you explicitly opt into a cloud LLM.
 
 ```bash
 # 1. Install
-cargo install --path .
+curl -LsSf https://github.com/Akshatt10/WHY/releases/latest/download/why-installer.sh | sh
 
 # 2. Initialize — this ingests and indexes your existing history
 cd your-project
@@ -62,13 +62,23 @@ memory that no tool can reconstruct after the fact.
 
 ## Install
 
+**macOS / Linux** — no Rust required:
+
 ```bash
-git clone https://github.com/yourusername/why.git
-cd why
+curl -LsSf https://github.com/Akshatt10/WHY/releases/latest/download/why-installer.sh | sh
+```
+
+**From source** (any platform with Rust 1.75+):
+
+```bash
+git clone https://github.com/Akshatt10/WHY.git
+cd WHY
 cargo install --path .
 ```
 
-Prerequisites: Rust 1.75+ ([rustup](https://rustup.rs)) and git.
+> First `why init` downloads a ~30MB embedding model (one-time, cached in
+> `~/.cache/why/models` for all repos). Windows prebuilt binaries are coming;
+> use `cargo install` or WSL meanwhile.
 
 ## Commands
 
