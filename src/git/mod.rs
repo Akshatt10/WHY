@@ -2,6 +2,8 @@ use anyhow::{Context, Result};
 use git2::{DiffOptions, Repository};
 use std::path::{Path, PathBuf};
 
+pub mod notes;
+
 /// Git operations wrapper.
 pub struct GitRepo {
     repo: Repository,
@@ -154,16 +156,8 @@ impl GitRepo {
             dependency_changes: Vec::new(),
         };
 
-        // Check 1: Lines changed exceeds threshold
-        if info.lines_changed as usize > min_lines {
-            analysis.is_meaningful = true;
-            analysis.reasons.push(format!(
-                "Large change: {} lines modified (threshold: {})",
-                info.lines_changed, min_lines
-            ));
-        }
-
-        // Check 2: New files in source directories
+        // Walk the diff once: collect new source files and count changed lines
+        // in files that carry intent (lockfiles/generated artifacts excluded).
         let head = self.repo.head()?.peel_to_commit()?;
         let tree = head.tree()?;
         let parent_tree = if head.parent_count() > 0 {
@@ -174,8 +168,9 @@ impl GitRepo {
         let diff = self.repo.diff_tree_to_tree(
             parent_tree.as_ref(),
             Some(&tree),
-            None,
+            Some(DiffOptions::new().ignore_whitespace(true)),
         )?;
+        let mut meaningful_lines: i64 = 0;
         diff.foreach(
             &mut |delta, _| {
                 if delta.status() == git2::Delta::Added {
@@ -193,8 +188,36 @@ impl GitRepo {
             },
             None,
             None,
-            None,
+            Some(&mut |delta, _hunk, line| {
+                if matches!(line.origin(), '+' | '-') {
+                    let path = delta
+                        .new_file()
+                        .path()
+                        .or_else(|| delta.old_file().path());
+                    if let Some(p) = path {
+                        if !is_noise_file(&p.to_string_lossy()) {
+                            meaningful_lines += 1;
+                        }
+                    }
+                }
+                true
+            }),
         )?;
+
+        // Check 1: Lines changed exceeds threshold — noise files don't count,
+        // so a lockfile refresh alone never triggers the prompt.
+        if meaningful_lines as usize > min_lines {
+            analysis.is_meaningful = true;
+            let noise_note = if meaningful_lines < info.lines_changed {
+                " excluding lockfiles/generated"
+            } else {
+                ""
+            };
+            analysis.reasons.push(format!(
+                "Large change: {} lines modified{} (threshold: {})",
+                meaningful_lines, noise_note, min_lines
+            ));
+        }
         if !analysis.new_source_files.is_empty() {
             analysis.is_meaningful = true;
             analysis.reasons.push(format!(
@@ -321,6 +344,41 @@ fi
             branch: None,
         })
     }
+}
+
+/// Lockfiles and generated artifacts: high churn, zero intent. Excluded from
+/// the "is this commit significant?" line count so a `cargo update` or
+/// formatter sweep doesn't spend the prompt budget.
+pub fn is_noise_file(path: &str) -> bool {
+    const NOISE_FILES: &[&str] = &[
+        "Cargo.lock",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lockb",
+        "poetry.lock",
+        "Pipfile.lock",
+        "uv.lock",
+        "go.sum",
+        "composer.lock",
+        "Gemfile.lock",
+        "packages.lock.json",
+        "gradle.lockfile",
+        "flake.lock",
+    ];
+    const NOISE_DIRS: &[&str] = &["node_modules", "vendor", "dist", "build", "target"];
+
+    let basename = Path::new(path)
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    NOISE_FILES.contains(&basename.as_str())
+        || basename.ends_with(".min.js")
+        || basename.ends_with(".min.css")
+        || Path::new(path)
+            .components()
+            .any(|c| NOISE_DIRS.contains(&c.as_os_str().to_string_lossy().as_ref()))
 }
 
 /// Redact potential secrets from text.

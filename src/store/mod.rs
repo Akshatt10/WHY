@@ -290,6 +290,52 @@ impl Store {
         Ok(id)
     }
 
+    /// Whether a reason with this id exists (dedup key for notes import).
+    pub fn has_reason(&self, id: &str) -> Result<bool> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM reasons WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Insert a full reason record with a caller-supplied id — used when
+    /// importing from git notes, where the id must stay stable across
+    /// machines. Ignores duplicates.
+    pub fn insert_reason_record(&self, reason: &ReasonRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO reasons (id, commit_hash, text, created_at, source)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                reason.id,
+                reason.commit_hash,
+                reason.text,
+                reason.created_at,
+                reason.source,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// All stored reasons (for the one-time export of a pre-notes store).
+    pub fn get_all_reasons(&self) -> Result<Vec<ReasonRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, commit_hash, text, created_at, source FROM reasons",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ReasonRecord {
+                id: row.get(0)?,
+                commit_hash: row.get(1)?,
+                text: row.get(2)?,
+                created_at: row.get(3)?,
+                source: row.get(4)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| anyhow::anyhow!(e))
+    }
+
     /// Get reasons for a commit.
     pub fn get_reasons_for_commit(&self, commit_hash: &str) -> Result<Vec<ReasonRecord>> {
         let mut stmt = self.conn.prepare(

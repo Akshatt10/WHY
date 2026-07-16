@@ -1,5 +1,13 @@
 use std::collections::HashMap;
 
+/// Parse a comma-separated config list ("Cargo.toml, package.json").
+fn parse_list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 /// Application configuration, loaded from SQLite config table + env vars.
 #[derive(Debug, Clone)]
 pub struct WhyConfig {
@@ -37,6 +45,10 @@ pub struct WhyConfig {
     /// drafting sends commit metadata on every commit, so it's opt-in.
     /// Local ollama is always allowed.
     pub draft_use_cloud_llm: bool,
+    /// Where reasons live: "notes" (git notes under refs/notes/why — shared
+    /// with the team through the git remote) or "local" (SQLite only, the
+    /// pre-v0.2 behavior).
+    pub sync_mode: String,
 }
 
 impl Default for WhyConfig {
@@ -78,6 +90,7 @@ impl Default for WhyConfig {
             backfill_limit: 1000,
             draft_enabled: true,
             draft_use_cloud_llm: false,
+            sync_mode: "notes".into(),
         }
     }
 }
@@ -135,6 +148,15 @@ impl WhyConfig {
         if let Some(v) = config_entries.get("draft_use_cloud_llm") {
             cfg.draft_use_cloud_llm = v == "true" || v == "1";
         }
+        if let Some(v) = config_entries.get("sync_mode") {
+            cfg.sync_mode = v.clone();
+        }
+        if let Some(v) = config_entries.get("dependency_manifests") {
+            cfg.dependency_manifests = parse_list(v);
+        }
+        if let Some(v) = config_entries.get("source_dirs") {
+            cfg.source_dirs = parse_list(v);
+        }
 
         // Env vars always override stored config
         if let Ok(v) = std::env::var("OPENAI_API_KEY") {
@@ -152,8 +174,16 @@ impl WhyConfig {
         if let Ok(v) = std::env::var("WHY_LLM_MODEL") {
             cfg.llm_model = v;
         }
+        if let Ok(v) = std::env::var("WHY_SYNC_MODE") {
+            cfg.sync_mode = v;
+        }
 
         cfg
+    }
+
+    /// Whether reasons are stored in (and synced through) git notes.
+    pub fn notes_enabled(&self) -> bool {
+        self.sync_mode != "local"
     }
 
     /// Check if an LLM backend is configured and available.
