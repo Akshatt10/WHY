@@ -54,11 +54,13 @@ pub fn search(
     // Sort descending by score
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    // 4. Build search results from top-k
+    // 4. Build search results from top-k. Walk the full ranking — commits can
+    // own several embeddings (message + reasons), so a fixed-size window would
+    // silently return fewer than top_k unique commits.
     let mut results = Vec::new();
     let mut seen_commits = std::collections::HashSet::new();
 
-    for (score, source_type, source_id) in scored.into_iter().take(top_k * 2) {
+    for (score, source_type, source_id) in scored.into_iter() {
         // Look up the source text and commit hash
         let (text, commit_hash) = match store.lookup_source(&source_type, &source_id)? {
             Some(v) => v,

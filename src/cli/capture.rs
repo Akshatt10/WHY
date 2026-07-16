@@ -42,7 +42,11 @@ pub fn run(path: &Path, from_hook: bool) -> Result<()> {
     )?;
 
     // Hotspot check: files that keep changing are where intent matters most.
+    // Lockfiles churn constantly and would make every commit a "hotspot".
     for file in &info.files {
+        if crate::git::is_noise_file(file) {
+            continue;
+        }
         if let Ok(count) = store.file_change_count(file) {
             if count as usize >= config.hotspot_threshold {
                 analysis.is_meaningful = true;
@@ -57,9 +61,11 @@ pub fn run(path: &Path, from_hook: bool) -> Result<()> {
 
     let interactive = atty::is(atty::Stream::Stdin);
 
+    let write_note = config.notes_enabled();
+
     // Not worth interrupting the developer — store the metadata and get out.
     if !analysis.is_meaningful || !interactive {
-        core::capture_commit(&store, &git_repo, None, "typed")?;
+        core::capture_commit(&store, &git_repo, None, "typed", write_note)?;
         return Ok(());
     }
 
@@ -90,13 +96,20 @@ pub fn run(path: &Path, from_hook: bool) -> Result<()> {
         PromptOutcome::Skipped | PromptOutcome::TimedOut => (None, "typed"),
     };
 
-    let result = core::capture_commit(&store, &git_repo, reason.as_deref(), source)?;
+    let result = core::capture_commit(&store, &git_repo, reason.as_deref(), source, write_note)?;
 
     if result.reason_stored {
         eprintln!(
             "  {} Reason stored for {}",
             "✓".green().bold(),
             &result.hash[..7]
+        );
+    }
+    if let Some(err) = &result.note_error {
+        eprintln!(
+            "  {} Could not write git note ({}) — reason kept locally, `why sync` will share it",
+            "⚠".yellow().bold(),
+            err
         );
     }
 
