@@ -6,7 +6,7 @@ use crate::git::GitRepo;
 use crate::store::Store;
 
 /// Execute `why log` — show recent recorded reasons.
-pub fn run(path: &Path, count: usize) -> Result<()> {
+pub fn run(path: &Path, count: usize, json: bool) -> Result<()> {
     let git_repo = GitRepo::open(path)?;
     let workdir = git_repo.workdir()?;
     let why_dir = workdir.join(".why");
@@ -22,6 +22,27 @@ pub fn run(path: &Path, count: usize) -> Result<()> {
 
     let store = Store::open(&db_path)?;
     let entries = store.get_recent_reasons(count)?;
+
+    if json {
+        let out: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|(reason, commit)| {
+                let files: Vec<String> =
+                    serde_json::from_str(&commit.files_json).unwrap_or_default();
+                serde_json::json!({
+                    "commit": commit.hash,
+                    "timestamp": commit.timestamp,
+                    "message": commit.message.trim(),
+                    "reason": reason.text,
+                    "source": reason.source,
+                    "files": files,
+                    "lines_changed": commit.lines_changed,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     if entries.is_empty() {
         println!();

@@ -7,7 +7,7 @@ use crate::store::Store;
 
 /// Execute `why blame <file>:<line>` — git blame, but returning the *intent*
 /// behind the line: the commit, its message, and any recorded reason.
-pub fn run(path: &Path, target: &str, line_arg: Option<usize>) -> Result<()> {
+pub fn run(path: &Path, target: &str, line_arg: Option<usize>, json: bool) -> Result<()> {
     let git_repo = GitRepo::open(path)?;
     let workdir = git_repo.workdir()?;
     let why_dir = workdir.join(".why");
@@ -30,8 +30,45 @@ pub fn run(path: &Path, target: &str, line_arg: Option<usize>) -> Result<()> {
         .with_context(|| format!("Could not blame {}:{}", rel, line))?;
 
     let store = Store::open(&db_path)?;
-    let short = &hash[..7.min(hash.len())];
 
+    // Reasons come from the local index, unioned with the commit's git note —
+    // a teammate's reason is visible right after `git fetch`, before any
+    // import has run.
+    let mut reason_texts: Vec<String> = store
+        .get_reasons_for_commit(&hash)?
+        .into_iter()
+        .map(|r| r.text)
+        .collect();
+    for note_reason in git_repo.note_reasons(&hash)? {
+        if !reason_texts.contains(&note_reason.text) {
+            reason_texts.push(note_reason.text);
+        }
+    }
+
+    let (indexed, timestamp, message, author) = match store.get_commit(&hash)? {
+        Some(c) => (true, c.timestamp, c.message, c.author),
+        None => {
+            let info = git_repo.commit_info_by_hash(&hash)?;
+            (false, info.timestamp, info.message, info.author)
+        }
+    };
+
+    if json {
+        let out = serde_json::json!({
+            "file": rel,
+            "line": line,
+            "commit": hash,
+            "timestamp": timestamp,
+            "message": message.trim(),
+            "author": author,
+            "reasons": reason_texts,
+            "indexed": indexed,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+
+    let short = &hash[..7.min(hash.len())];
     println!();
     println!(
         "  {}:{} {} {}",
@@ -41,35 +78,23 @@ pub fn run(path: &Path, target: &str, line_arg: Option<usize>) -> Result<()> {
         short.yellow().bold()
     );
     println!();
-
-    // Prefer the store (has reasons); fall back to raw git for old commits
-    // outside the backfill window.
-    if let Some(commit) = store.get_commit(&hash)? {
+    println!(
+        "  {} {} by {}",
+        format_date(timestamp).dimmed(),
+        message.lines().next().unwrap_or("").trim(),
+        author.dimmed()
+    );
+    for text in &reason_texts {
+        println!("  {} {}", "why:".green().bold(), text.green());
+    }
+    if reason_texts.is_empty() {
         println!(
-            "  {} {} by {}",
-            format_date(commit.timestamp).dimmed(),
-            commit.message.lines().next().unwrap_or("").trim(),
-            commit.author.dimmed()
+            "  {} {}",
+            "→".dimmed(),
+            "No recorded reason for this commit.".dimmed()
         );
-        let reasons = store.get_reasons_for_commit(&hash)?;
-        for reason in &reasons {
-            println!("  {} {}", "why:".green().bold(), reason.text.green());
-        }
-        if reasons.is_empty() {
-            println!(
-                "  {} {}",
-                "→".dimmed(),
-                "No recorded reason for this commit.".dimmed()
-            );
-        }
-    } else {
-        let info = git_repo.commit_info_by_hash(&hash)?;
-        println!(
-            "  {} {} by {}",
-            format_date(info.timestamp).dimmed(),
-            info.message.lines().next().unwrap_or("").trim(),
-            info.author.dimmed()
-        );
+    }
+    if !indexed {
         println!(
             "  {} {}",
             "→".dimmed(),

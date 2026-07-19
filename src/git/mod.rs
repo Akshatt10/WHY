@@ -22,6 +22,19 @@ pub struct CommitInfo {
     pub branch: Option<String>,
 }
 
+/// What occupies the post-commit hook slot.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HookState {
+    /// No post-commit hook at all.
+    Missing,
+    /// Our hook, current version.
+    Current,
+    /// Our hook, but an older script — safe to overwrite.
+    Outdated,
+    /// Someone else's hook — never overwrite it.
+    Foreign,
+}
+
 /// Result of analyzing whether a commit is "meaningful."
 #[derive(Debug)]
 pub struct MeaningfulAnalysis {
@@ -247,18 +260,25 @@ impl GitRepo {
         Ok(analysis)
     }
 
-    /// Install the post-commit hook.
+    /// Marker identifying the current hook script version — bumped whenever
+    /// the script changes so `why init` can upgrade stale installs.
+    pub const HOOK_MARKER: &'static str = "why-hook-v2";
+
+    /// Install (or upgrade) the post-commit hook.
     pub fn install_hook(&self) -> Result<PathBuf> {
         let hooks_dir = self.git_dir().join("hooks");
         std::fs::create_dir_all(&hooks_dir)?;
 
         let hook_path = hooks_dir.join("post-commit");
+        // git runs hooks with stdin redirected to /dev/null, so an
+        // interactive prompt must reattach the controlling terminal itself —
+        // reading stdin directly never sees the developer's answer.
         let hook_script = r#"#!/bin/sh
-# why: developer memory hook — captures engineering intent
+# why: developer memory hook — captures engineering intent (why-hook-v2)
 # This hook is installed by `why init`. Remove it with `rm .git/hooks/post-commit`
 
-# Don't run in CI or non-interactive shells
-if [ -n "$CI" ] || [ -n "$CONTINUOUS_INTEGRATION" ] || [ ! -t 0 ]; then
+# Never run in CI
+if [ -n "$CI" ] || [ -n "$CONTINUOUS_INTEGRATION" ]; then
     exit 0
 fi
 
@@ -273,11 +293,16 @@ if [ -z "$WHY_BIN" ]; then
         fi
     done
 fi
+[ -z "$WHY_BIN" ] && exit 0
 
-if [ -n "$WHY_BIN" ]; then
-    # stderr must stay attached — the reason prompt is printed there
-    "$WHY_BIN" capture --hook || true
+# git gives hooks /dev/null as stdin; reattach the terminal so the reason
+# prompt can read the answer. Without a terminal (scripted commits, GUI
+# clients) capture still runs — it stores metadata and never prompts.
+if [ -t 2 ] && ( true < /dev/tty ) 2>/dev/null; then
+    exec < /dev/tty
 fi
+
+"$WHY_BIN" capture --hook || true
 "#;
         std::fs::write(&hook_path, hook_script)?;
 
@@ -293,16 +318,23 @@ fi
         Ok(hook_path)
     }
 
-    /// Check if the post-commit hook is installed.
-    pub fn has_hook(&self) -> bool {
+    /// State of the post-commit hook slot.
+    pub fn hook_state(&self) -> HookState {
         let hook_path = self.git_dir().join("hooks").join("post-commit");
-        if hook_path.exists() {
-            // Check if it's our hook
-            if let Ok(content) = std::fs::read_to_string(&hook_path) {
-                return content.contains("why");
-            }
+        if !hook_path.exists() {
+            return HookState::Missing;
         }
-        false
+        match std::fs::read_to_string(&hook_path) {
+            Ok(content) if content.contains(Self::HOOK_MARKER) => HookState::Current,
+            Ok(content) if content.contains("why") => HookState::Outdated,
+            Ok(_) => HookState::Foreign,
+            Err(_) => HookState::Foreign,
+        }
+    }
+
+    /// Check if the post-commit hook is installed (any why version).
+    pub fn has_hook(&self) -> bool {
+        matches!(self.hook_state(), HookState::Current | HookState::Outdated)
     }
 
     /// Get recent commit hashes (for backfill / hotspot analysis).

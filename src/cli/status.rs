@@ -7,7 +7,7 @@ use crate::git::GitRepo;
 use crate::store::Store;
 
 /// Execute `why status` — show store statistics.
-pub fn run(path: &Path) -> Result<()> {
+pub fn run(path: &Path, json: bool) -> Result<()> {
     let git_repo = GitRepo::open(path)?;
     let workdir = git_repo.workdir()?;
     let why_dir = workdir.join(".why");
@@ -28,6 +28,22 @@ pub fn run(path: &Path) -> Result<()> {
     let commits = store.commit_count()?;
     let reasons = store.reason_count()?;
     let embeddings = store.embedding_count()?;
+
+    if json {
+        let out = serde_json::json!({
+            "commits": commits,
+            "reasons": reasons,
+            "embeddings": embeddings,
+            "pending_index": crate::core::pending_count(&store)?,
+            "hook_installed": git_repo.has_hook(),
+            "sync_mode": config.sync_mode,
+            "min_lines_changed": config.min_lines_changed,
+            "embedding_provider": config.embedding_provider,
+            "llm_provider": config.llm_provider,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     println!();
     println!("{}", "  why status".bold().underline());

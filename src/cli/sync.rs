@@ -140,7 +140,7 @@ pub fn run(path: &Path, remote: &str) -> Result<()> {
     let pending = core::pending_count(&store)?;
     if pending > 0 {
         println!(
-            "  {} {} imported item{} will be indexed on the next `why ask`",
+            "  {} {} item{} awaiting indexing — runs on the next `why ask`",
             "→".dimmed(),
             pending,
             if pending == 1 { "" } else { "s" }

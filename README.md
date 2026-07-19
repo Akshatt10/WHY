@@ -1,13 +1,18 @@
 # why
 
-> Your repo's memory. It builds itself from your git history, gets sharper when
-> you correct it, and answers like the original author.
+> Your team's memory. It builds itself from your git history, gets sharper when
+> you correct it, travels with `git fetch`, and answers like the original author.
 
 **`why`** is a terminal-native tool that turns a repository's history into a
 searchable memory of engineering intent — what changed, when, and *why*.
 It ingests the history you already have, quietly enriches it as you commit,
-and answers questions with real citations. Everything stays local. Nothing
-leaves your machine unless you explicitly opt into a cloud LLM.
+and answers questions with real citations.
+
+Reasons live in **git notes** (`refs/notes/why`), so they sync through the
+remote your team already uses — same push, same auth, no server, no account.
+A teammate clones the repo, runs `why init`, and your recorded reasoning is
+already on their machine. Everything stays inside your infrastructure; nothing
+leaves it unless you explicitly opt into a cloud LLM.
 
 ## 60-second demo
 
@@ -46,6 +51,11 @@ git commit -m "add refund path"
 #   → Large change: 147 lines modified (threshold: 30)
 #   draft: "feat: partial refunds"        ← auto-drafted from your branch name
 #   [Enter] save draft · type your own · [n] skip · auto-skip 30s:
+
+# 7. Share the memory with your team — reasons ride your existing remote
+why sync
+#   ↓ 3 new reasons pulled in · 1 exported to notes
+#   ↑ notes pushed to origin
 ```
 
 ## The idea
@@ -84,33 +94,68 @@ cargo install --path .
 
 | Command | Description |
 |---------|-------------|
-| `why init` | Set up in the current repo: store, hook, **history backfill + index** |
+| `why init` | Set up in the current repo: store, hook, notes sync, **history backfill + index** |
 | `why ask "question"` | Semantic search over recorded intent, with citations |
 | `why here <file>` | The story of a file: changes, reasons, churn, co-changed files |
 | `why blame <file>:<line>` | git blame, but returns the *intent* behind the line |
+| `why sync` | Share reasons with the team: fetch, merge, and push git notes |
+| `why doctor` | Health check for capture, sync, and the index — with fix hints |
 | `why log` | Recent recorded reasons |
 | `why status` | Store statistics, pending index, config |
 | `why config [key] [value]` | Get/set configuration |
 
+`ask`, `blame`, `here`, `log`, and `status` all take `--json` for scripting
+and editor integrations.
+
 ## How it works
 
-1. **`why init`** creates `.why/store.db` (SQLite), installs a `post-commit`
-   hook, then backfills up to `backfill_limit` (default 1000) historical
-   commits and embeds them locally (all-MiniLM-L6-v2 via ONNX — a one-time
-   ~30MB download to `~/.cache/why/models`, shared across repos).
+1. **`why init`** creates `.why/store.db` (SQLite — a rebuildable local
+   index, not the source of truth), installs a `post-commit` hook, configures
+   git to fetch shared reasons (`+refs/notes/why:refs/notes/origin/why` plus
+   `notes.rewriteRef` so rebases keep notes attached), imports any reasons
+   the clone already brought down, then backfills up to `backfill_limit`
+   (default 1000) historical commits and embeds them locally
+   (all-MiniLM-L6-v2 via ONNX — a one-time ~30MB download to
+   `~/.cache/why/models`, shared across repos).
 
 2. **On each commit** the hook stores commit metadata instantly — it never
    loads the embedding model, so commits stay fast. If the commit looks
-   *meaningful* (big diff, new source file, dependency change, or touching a
-   hotspot file), it prompts once, pre-filled with an auto-drafted reason
-   built from your branch name and the shape of the change. Enter accepts,
-   typing replaces, `n` skips, and it auto-skips after 30s. CI is never
-   prompted.
+   *meaningful* (big non-lockfile diff, new source file, dependency change,
+   or touching a hotspot file), it prompts once, pre-filled with an
+   auto-drafted reason built from your branch name and the shape of the
+   change. Enter accepts, typing replaces, `n` skips, and it auto-skips
+   after 30s. CI is never prompted. The reason is written to the commit's
+   git note — that's the record that travels.
 
-3. **`why ask`** first indexes anything new (lazily, off the commit path),
-   then embeds your question, cosine-ranks it against every stored reason and
-   commit message, and prints ranked matches with hashes, dates, files, and a
-   confidence score. Nothing is ever fabricated: answers are citations.
+3. **`why ask`** first picks up any reasons a `git fetch` brought down, then
+   indexes anything new (lazily, off the commit path), embeds your question,
+   cosine-ranks it against every stored reason and commit message, and prints
+   ranked matches with hashes, dates, files, and a confidence score. Nothing
+   is ever fabricated: answers are citations.
+
+## Team memory — how sharing works
+
+Reasons are stored as **git notes** under `refs/notes/why`, one JSON line per
+reason. That single decision buys a lot:
+
+- **No new infrastructure.** Notes push and fetch through the remote you
+  already have: `why sync` is just fetch → merge → push under the hood.
+- **Concurrent edits can't conflict.** Two teammates recording reasons on the
+  same commit merge as a set union, using git's own `cat_sort_uniq` notes
+  strategy — the line-per-reason format exists precisely for this.
+- **No lock-in.** Every reason is readable with stock git:
+  `git notes --ref=why show <commit>`. If `why` disappears tomorrow, your
+  team's reasoning doesn't.
+- **Fetches can't clobber.** Remote notes land in a tracking ref
+  (`refs/notes/origin/why`); merging into your local notes is always explicit.
+
+`why init` wires up the refspecs (the step everyone forgets with raw git
+notes), migrates any pre-existing local store out to notes, and `why doctor`
+tells you exactly what's healthy and what to run when it isn't. Commits that
+leave branch history (e.g. squash merges) keep their reasons — they stay
+searchable and are reported by `doctor` as historical.
+
+Prefer the old fully-local behavior? `why config sync_mode local`.
 
 ## Using an LLM with `why` (optional)
 
@@ -199,7 +244,8 @@ synthesis sends retrieved commit context only when you invoke it.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `min_lines_changed` | `30` | Lines threshold to trigger the prompt |
+| `sync_mode` | `notes` | `notes` = share via git notes; `local` = SQLite only |
+| `min_lines_changed` | `30` | Lines threshold to trigger the prompt (lockfiles/generated files don't count) |
 | `hotspot_threshold` | `20` | Prior changes before a file counts as a hotspot |
 | `prompt_timeout_secs` | `30` | Auto-skip the prompt after this (0 = wait) |
 | `backfill_limit` | `1000` | Historical commits ingested by `why init` |
@@ -213,21 +259,25 @@ synthesis sends retrieved commit context only when you invoke it.
 
 ## Privacy
 
-- **Everything local by default.** No network calls unless you configure a cloud LLM.
-- Secrets and key-like strings are **redacted on ingest** (reasons *and* commit messages).
-- `.why/` is auto-added to `.gitignore`; nothing else is written inside your repo.
+- **Everything stays in your infrastructure.** Reasons live in git notes in
+  *your* repo and sync to *your* remote — never to a third-party service.
+  No network calls beyond your own git remote unless you configure a cloud LLM.
+- Secrets and key-like strings are **redacted on ingest** (reasons *and* commit
+  messages), and again on import from teammates' notes.
+- `.why/` (the local index) is auto-added to `.gitignore`; it can be deleted
+  and rebuilt from git at any time.
 - The embedding model lives in `~/.cache/why/models`, shared across repos.
 
 ## Project structure
 
 ```
 src/
-  cli/          # clap commands — thin, delegates to core
-  core/         # capture, backfill, indexing, drafts, retrieval
-  store/        # SQLite + additive migrations
+  cli/          # clap commands — thin, delegates to core (incl. sync, doctor)
+  core/         # capture, backfill, indexing, drafts, retrieval, notes sync
+  store/        # SQLite + additive migrations (rebuildable index)
   embed/        # embedding provider trait + local ONNX impl
   llm/          # LLM provider trait + OpenAI/Anthropic/Ollama
-  git/          # git2 wrappers, hook install, diff analysis, blame
+  git/          # git2 wrappers, hook install, diff analysis, blame, git notes
   config/       # configuration loading
 ```
 

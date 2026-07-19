@@ -10,7 +10,7 @@ use crate::llm::{self, LlmProvider};
 use crate::store::Store;
 
 /// Execute `why ask "query"`.
-pub fn run(path: &Path, query: &str, top: usize, raw: bool) -> Result<()> {
+pub fn run(path: &Path, query: &str, top: usize, raw: bool, json: bool) -> Result<()> {
     let git_repo = GitRepo::open(path)?;
     let workdir = git_repo.workdir()?;
     let why_dir = workdir.join(".why");
@@ -28,6 +28,20 @@ pub fn run(path: &Path, query: &str, top: usize, raw: bool) -> Result<()> {
     let config_entries = store.get_all_config()?;
     let mut config = WhyConfig::load(&config_entries);
     config.top_k = top;
+
+    // Pick up reasons a plain `git fetch` brought down — teammates' notes
+    // should answer questions without anyone remembering to run `why sync`.
+    if config.notes_enabled() {
+        let imported = core::import_notes(&store, &git_repo, "origin")?;
+        if imported > 0 {
+            eprintln!(
+                "  {} picked up {} shared reason{} from git notes",
+                "→".dimmed(),
+                imported,
+                if imported == 1 { "" } else { "s" }
+            );
+        }
+    }
 
     let embedder = embed::create_provider(&config)?;
 
@@ -58,6 +72,36 @@ pub fn run(path: &Path, query: &str, top: usize, raw: bool) -> Result<()> {
         &config,
         query,
     )?;
+
+    if json {
+        let matches: Vec<serde_json::Value> = answer
+            .matches
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "rank": r.rank,
+                    "commit": r.result.commit_hash,
+                    "timestamp": r.result.timestamp,
+                    "score": r.result.score,
+                    "message": r.result.commit_message.trim(),
+                    "reason": r.result.reason_text,
+                    "files": r.result.files,
+                    "author": r.result.author,
+                    "lines_changed": r.result.lines_changed,
+                    "source_type": r.result.source_type,
+                })
+            })
+            .collect();
+        let out = serde_json::json!({
+            "query": query,
+            "confidence": answer.confidence,
+            "used_llm": answer.used_llm,
+            "synthesis": answer.synthesis,
+            "matches": matches,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     // Display results
     if answer.matches.is_empty() {

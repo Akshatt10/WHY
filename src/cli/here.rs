@@ -15,7 +15,7 @@ const SCAN_COMMITS: usize = 500;
 /// Execute `why here <file>` — the story of a file: what changed, when, why,
 /// how often, and what it changes together with. Zero setup required beyond
 /// `why init` (backfill provides the history).
-pub fn run(path: &Path, file: &str) -> Result<()> {
+pub fn run(path: &Path, file: &str, json: bool) -> Result<()> {
     let git_repo = GitRepo::open(path)?;
     let workdir = git_repo.workdir()?;
     let why_dir = workdir.join(".why");
@@ -34,6 +34,41 @@ pub fn run(path: &Path, file: &str) -> Result<()> {
 
     let rel_path = normalize_path(file, &workdir);
     let commits = store.commits_touching_file(&rel_path, SCAN_COMMITS)?;
+
+    if json {
+        let history: Vec<serde_json::Value> = commits
+            .iter()
+            .map(|c| {
+                let reasons: Vec<String> = store
+                    .get_reasons_for_commit(&c.hash)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| r.text)
+                    .collect();
+                serde_json::json!({
+                    "commit": c.hash,
+                    "timestamp": c.timestamp,
+                    "message": c.message.lines().next().unwrap_or("").trim(),
+                    "lines_changed": c.lines_changed,
+                    "reasons": reasons,
+                })
+            })
+            .collect();
+        let companions: Vec<serde_json::Value> = co_changed_files(&commits, &rel_path)
+            .into_iter()
+            .take(5)
+            .map(|(f, n)| serde_json::json!({ "file": f, "count": n }))
+            .collect();
+        let out = serde_json::json!({
+            "file": rel_path,
+            "changes": commits.len(),
+            "hotspot": commits.len() >= config.hotspot_threshold,
+            "history": history,
+            "often_changes_with": companions,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     if commits.is_empty() {
         println!();

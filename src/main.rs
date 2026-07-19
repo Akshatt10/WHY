@@ -18,15 +18,22 @@ fn main() {
 
     let result = match cli.command {
         Commands::Init => cli::init::run(&cwd),
-        Commands::Ask { query, top, raw } => cli::ask::run(&cwd, &query, top, raw),
-        Commands::Here { file } => cli::here::run(&cwd, &file),
-        Commands::Blame { target, line } => cli::blame::run(&cwd, &target, line),
-        Commands::Log { count } => cli::log::run(&cwd, count),
-        Commands::Status => cli::status::run(&cwd),
+        Commands::Ask {
+            query,
+            top,
+            raw,
+            json,
+        } => cli::ask::run(&cwd, &query, top, raw, json),
+        Commands::Here { file, json } => cli::here::run(&cwd, &file, json),
+        Commands::Blame { target, line, json } => cli::blame::run(&cwd, &target, line, json),
+        Commands::Log { count, json } => cli::log::run(&cwd, count, json),
+        Commands::Status { json } => cli::status::run(&cwd, json),
         Commands::Config { key, value } => {
             cli::config_cmd::run(&cwd, key.as_deref(), value.as_deref())
         }
         Commands::Capture { hook } => cli::capture::run(&cwd, hook),
+        Commands::Sync { remote } => cli::sync::run(&cwd, &remote),
+        Commands::Doctor => cli::doctor::run(&cwd),
     };
 
     if let Err(e) = result {
